@@ -1,0 +1,82 @@
+name: Android APK and native checks
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  native-tests:
+    name: Native C++ tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Configure native tests
+        run: cmake -S app/src/main/cpp -B build-native -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+      - name: Build native tests
+        run: cmake --build build-native --parallel 2
+      - name: Run native tests
+        run: ctest --test-dir build-native --output-on-failure
+
+  android-debug:
+    name: Android Debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses > /dev/null || true
+      - name: Install Android SDK, NDK and CMake
+        run: |
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;28.2.13676358" \
+            "cmake;3.31.6"
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Run unit tests
+        run: gradle --no-daemon :app:testDebugUnitTest
+      - name: Assemble Debug APK
+        run: gradle --no-daemon :app:assembleDebug
+      - name: Verify and checksum APK
+        run: |
+          mkdir -p artifacts
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk artifacts/AegiMobileStudio-debug.apk
+          sha256sum artifacts/AegiMobileStudio-debug.apk | tee artifacts/SHA256SUMS.txt
+          ls -lh artifacts/AegiMobileStudio-debug.apk
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AegiMobileStudio-debug
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish tagged APK release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: AegiMobile Studio ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            artifacts/AegiMobileStudio-debug.apk
+            artifacts/SHA256SUMS.txt

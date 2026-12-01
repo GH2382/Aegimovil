@@ -1,0 +1,22 @@
+Local validations performed for this source package (2026-12-01)
+
+1) Kotlin ASS editor core
+   - kotlinc compiled AssDocument.kt and AssEditingTools.kt.
+   - Standalone smoke test passed: style create/edit/duplicate/delete, ASS color ABGR/alpha round trip,
+     leading-tag-preserving karaoke generation, karaoke timing totals, and ASS \\pos / \\move tags.
+   - The complete AssDocumentTest.kt source also compiled against a minimal JUnit API stub for syntax/type checking.
+
+2) C++ native/JNI bridge
+   - CMake host configuration succeeded.
+   - Native shared library and test executable compiled.
+   - CTest: 1 test passed, 0 failed.
+
+3) Project / CI metadata
+   - GitHub Actions YAML parsed successfully.
+   - AndroidManifest.xml and styles.xml parsed successfully.
+   - Final source ZIP passed `unzip -t` with no integrity errors.
+
+Not executed / not verified:
+   - Android Gradle app build, APK creation, Android JUnit task, installation and physical-device tests.
+   - libass Media3 subtitle rendering at runtime (dependency and player hookup are present, but need CI + device validation).
+   - LuaJIT / Automation 4 runtime, waveform/spectrogram, font provider, frame-accurate stepping and advanced karaoke timeline.
