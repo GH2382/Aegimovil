@@ -27,7 +27,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import io.github.peerless2012.ass.media.AssHandlerConfig
-import io.github.peerless2012.ass.media.AssRenderType
+import io.github.peerless2012.ass.media.type.AssRenderType
 import io.github.peerless2012.ass.media.kt.buildWithAssSupport
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -954,7 +954,7 @@ class MainActivity : AppCompatActivity() {
         }
         pageScroll = ScrollView(this).apply {
             setBackgroundColor(BACKGROUND)
-            addView(content, ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         return content
     }
