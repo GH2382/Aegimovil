@@ -384,7 +384,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             setHintTextColor(MUTED)
             textSize = 13f
-            singleLine = true
+            isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT
             background = rounded(Color.rgb(18, 22, 30), 10)
             setPadding(dp(12), dp(9), dp(12), dp(9))
