@@ -19,9 +19,10 @@ Status labels are strict: **Implemented** means code exists and has a focused te
 | Native JNI bridge | Partial diagnostic core | Host C++ compile and CTest passed 1/1 | It is not the original Aegisub engine; expand native bridge only as required |
 | Lua script storage | Implemented | Bundled scripts copied to app-private folder; custom import/list/remove | Currently does not execute scripts |
 | LuaJIT + Automation 4 | Pending | Original desktop source and LuaJIT source retained in upstream snapshot | Build an Android-supported LuaJIT, bridge the Automation 4 API and test real macros; no fake runtime claims |
-| Waveform / spectrogram | Pending | No decoder/timeline implementation yet | Decode audio safely in chunks, downsample, render waveform and spectrogram, add precise draggable markers |
-| Frame stepping | Pending | No frame-accurate decoder support yet | Determine source frame rate and implement accurate previous/next frame seeking |
-| Font manager / libass font provider | Pending | No app-level font installer/provider yet | SAF import, private font persistence, missing-font detection and connect fonts to libass |
+| Waveform / spectrogram | Implemented in source; Android build/device validation pending | Streaming MediaExtractor/MediaCodec PCM decoder; bounded waveform peak envelope, 512-point FFT log-frequency bands; Canvas seek view with pinch zoom and pan | Compile Android sources, test MP3/AAC/Opus/FLAC/M4A/MKV, long files, malformed streams and lifecycle cancellation; add selection markers |
+| Frame stepping | Basic source implementation; validation pending | Best-effort source FPS or packet interval detection; ExoPlayer SeekParameters.EXACT with ±1-frame controls | Validate variable-frame-rate media and actual displayed-frame accuracy on devices |
+| Font manager / libass font provider | Partial | SAF TTF/OTF import, private storage, installed-font manager and seven requested family suggestions | Connect imported font directory to native libass fontconfig/provider; test family matching. Proprietary font files must be user-supplied with appropriate rights |
+| Shift Timer | Partial | Signed millisecond offset for all events or selected event; negative boundary behavior covered by focused tests; undo integration | Add multi-selection, video-frame offset and preview/history |
 | Undo/redo | Partial | Up to 50 in-memory snapshots per editor session | Persist/recover transaction history across process death |
 | Themes/languages/settings | Partial | Language and palette preference storage only | Apply all eight palettes, complete ES/PT/EN strings and configurable PlayRes |
 | GitHub Actions | Configured; remote run required | Native CMake tests, Kotlin unit tests, Android Debug APK and artifact upload | Must pass on the user's repository; Android dependencies must resolve |
@@ -31,8 +32,10 @@ Status labels are strict: **Implemented** means code exists and has a focused te
 
 - Kotlin core sources (`AssDocument.kt` and `AssEditingTools.kt`) compiled with `kotlinc`; custom smoke tests passed for style CRUD, colors, karaoke and positioning.
 - Native C++ project configured and built with CMake; CTest passed 1/1.
+- Kotlin ASS unit suite: 13/13 tests passed, including BOM, 406 event lossless round trip, tags/comments and signed Shift Timer boundaries.
+- Audio analyzer and waveform/spectrogram view passed a Kotlin compile check against minimal Android API stubs; this is not a substitute for the Android SDK build.
 - ZIP integrity checked after packaging.
 
 ## Not verified here
 
-The Android Gradle build and APK were **not** generated in this environment because Android SDK/NDK/Gradle are unavailable. The libass Media3 dependency is connected in source but needs the GitHub Actions build and device playback validation. No LuaJIT/Automation 4 runtime, waveform/spectrogram, advanced karaoke timeline or font provider is claimed as complete.
+The Android Gradle build and APK were **not** generated in this environment because Android SDK/NDK/Gradle are unavailable. The libass Media3 dependency is connected in source but needs the GitHub Actions build and device playback validation. Audio analysis and player controls have only passed a Kotlin syntax check against lightweight Android stubs, not real codec playback. No LuaJIT/Automation 4 runtime, advanced karaoke timeline or native font provider is claimed as complete.

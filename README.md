@@ -2,7 +2,7 @@
 
 Android-native development base derived from the supplied Aegisub 3.2.2 source tree. The application UI is Kotlin/Android Views; the native module is C++/JNI; media playback uses AndroidX Media3. This repository deliberately distinguishes implemented behavior from unfinished integrations.
 
-> **Development status:** this is an Android-native development base, not yet a complete port of desktop Aegisub. It now includes basic ASS style tools, color conversion/HSV picker, karaoke helper, `\pos`/`\move` helper, SAF same-basename media association, and a Media3 player wired to the `libass-android` ASS renderer extension. The Android Gradle build and on-device rendering still need verification in GitHub Actions and on a physical device. LuaJIT/Automation 4, waveform/spectrogram, advanced karaoke timing, font provider, frame stepping and full localization remain unfinished. No APK is included in the source ZIP.
+> **Development status:** this is an Android-native development base, not yet a complete port of desktop Aegisub. It now includes basic ASS style tools, color conversion/HSV picker, karaoke helper, `\pos`/`\move` helper, SAF same-basename media association, and a Media3 player wired to the `libass-android` ASS renderer extension. The Android Gradle build and on-device rendering still need verification in GitHub Actions and on a physical device. Waveform/spectrogram and player-control code is now present but awaits Android/device validation. LuaJIT/Automation 4 execution, native font-provider integration, frame-accurate presentation validation, advanced karaoke timing and full localization remain unfinished. No APK is included in the source ZIP.
 
 ## Source archives analyzed
 
@@ -13,12 +13,16 @@ The supplied `Aegisub-3.2.2-migrated(1).zip` and `Aegisub-master.zip` have the s
 - Native Android application shell and Project Hub.
 - Open ASS, SSA and SRT with Android Storage Access Framework; imported files are copied into app-private project storage.
 - ASS text model that preserves unedited source lines, original per-line newline endings, unknown sections/metadata, styles, comments and raw tag text.
-- Dialogue/Comment event listing and basic editing, duplication, comment toggle, removal, creation, whole-project Shift Timer, in-memory undo/redo snapshots (50 states per open session), and ASS/SRT export.
+- Dialogue/Comment event listing and basic editing, duplication, comment toggle, removal, creation, whole-project and selected-event Shift Timer in signed milliseconds, in-memory undo/redo snapshots (50 states per open session), and ASS/SRT export.
+- Event-list search across event number, timestamps, style, actor, effect, raw ASS text and tags. Filtered rows retain their original document indices, so editing a search result targets the correct event.
+- Full, wrapped event text in the list without the previous two-line ellipsis; comments are visibly identified and counted separately from dialogue events.
+- ASS parser hardening for UTF-8 BOM headers and preservation of leading spaces in the Text field after the ASS field separator. Regression coverage includes opaque alpha tags, commented events and large event counts.
 - Default blank ASS project named `untitled.ass`, with PlayRes 1920×1080 and the requested Arial 65 / blue-white-dark-blue style values.
 - Atomic local saves with a temporary file and backup/rollback attempt.
 - Persistent recent-project metadata and persisted media URI reference.
-- Media3 video/audio playback using device-supported decoders, with a same-basename SAF media-folder matcher and a libass Media3 external ASS subtitle track wired into the player. Device-level rendering verification is still pending.
+- Media3 video/audio playback using device-supported decoders, with a same-basename SAF media-folder matcher and a libass Media3 external ASS subtitle track wired into the player. Added source-level waveform/FFT spectrogram, PCM decoding, seek marker, touch scrub, pinch zoom, ±1/5-second seek, speed and volume controls; device-level rendering and codec coverage remain pending.
 - Original Aegisub `automation/autoload/*.lua` files bundled into app-private storage on first launch; custom Lua import/list/remove. Scripts are still not executable because the Android LuaJIT/Automation 4 runtime has not been ported.
+- TTF/OTF font file import/list/remove in private storage, plus style-font suggestions for Carrois Gothic SC, Comic Sans MS, Courier New, Lucida Console, Monotype Corsiva, Roboto and Times New Roman. Imported fonts are not yet connected to libass native fontconfig.
 - C++/JNI diagnostic summary bridge and host-side native unit test.
 - GitHub Actions workflow for Android Debug APK artifact generation.
 

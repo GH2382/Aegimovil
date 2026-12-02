@@ -5,11 +5,15 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.ArrayAdapter
+import android.widget.AutoCompleteTextView
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -24,7 +28,10 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.PlayerView
 import io.github.peerless2012.ass.media.AssHandlerConfig
 import io.github.peerless2012.ass.media.type.AssRenderType
@@ -32,7 +39,11 @@ import io.github.peerless2012.ass.media.kt.buildWithAssSupport
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicInteger
 
+@OptIn(UnstableApi::class)
 class MainActivity : AppCompatActivity() {
     private lateinit var store: ProjectStore
     private var project: ProjectMeta? = null
@@ -41,10 +52,36 @@ class MainActivity : AppCompatActivity() {
     private var player: ExoPlayer? = null
     private var playerView: PlayerView? = null
     private var eventAdapter: AssEventAdapter? = null
+    private var eventSearchQuery: String = ""
     private var dirty = false
     private val undoStates = java.util.ArrayDeque<String>()
     private val redoStates = java.util.ArrayDeque<String>()
     private var seekBar: SeekBar? = null
+    private var audioAnalysisView: AudioAnalysisView? = null
+    private var audioAnalysisResult: AudioAnalysisResult? = null
+    private var analyzedMediaUri: String? = null
+    private var activeMediaUri: String? = null
+    private var frameDurationMs: Long? = null
+    private var playbackPositionText: TextView? = null
+    private var userSeeking = false
+    private val audioAnalysisExecutor = Executors.newSingleThreadExecutor()
+    private var analysisTask: Future<*>? = null
+    private val analysisGeneration = AtomicInteger(0)
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val playbackTicker = object : Runnable {
+        override fun run() {
+            val active = player
+            if (active != null) {
+                val duration = active.duration
+                if (duration > 0L && !userSeeking) {
+                    seekBar?.progress = ((active.currentPosition.coerceAtLeast(0L) * 1000L) / duration).toInt().coerceIn(0, 1000)
+                    playbackPositionText?.text = "${formatClock(active.currentPosition)} / ${formatClock(duration)}"
+                } else playbackPositionText?.text = formatClock(active.currentPosition)
+                audioAnalysisView?.setPlayhead(active.currentPosition)
+                uiHandler.postDelayed(this, 60L)
+            }
+        }
+    }
     private var timeStart: EditText? = null
     private var timeEnd: EditText? = null
     private var eventText: EditText? = null
@@ -63,6 +100,9 @@ class MainActivity : AppCompatActivity() {
     }
     private val luaPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importLua(uri)
+    }
+    private val fontPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importFont(uri)
     }
     private val mediaFolderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val meta = project
@@ -98,12 +138,21 @@ class MainActivity : AppCompatActivity() {
         renderHub()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (player != null) uiHandler.post(playbackTicker)
+    }
+
     override fun onStop() {
+        uiHandler.removeCallbacks(playbackTicker)
         player?.pause()
         super.onStop()
     }
 
     override fun onDestroy() {
+        uiHandler.removeCallbacks(playbackTicker)
+        analysisGeneration.incrementAndGet()
+        audioAnalysisExecutor.shutdownNow()
         player?.release()
         player = null
         super.onDestroy()
@@ -131,6 +180,7 @@ class MainActivity : AppCompatActivity() {
                     project = updatedMeta
                     document = doc
                     selectedEvent = if (doc.eventCount > 0) 0 else -1
+                    eventSearchQuery = ""
                     undoStates.clear()
                     redoStates.clear()
                     dirty = false
@@ -242,8 +292,31 @@ class MainActivity : AppCompatActivity() {
         mediaCard.addView(horizontal().apply {
             addView(button("Abrir vídeo / audio") { mediaPicker.launch(arrayOf("video/*", "audio/*")) }, weighted())
             addView(button("Buscar por nombre") { mediaFolderPicker.launch(null) }, weighted())
-            addView(button("Reproducir") { player?.let { if (it.isPlaying) it.pause() else it.play() } }, weighted())
         })
+        mediaCard.addView(horizontal().apply {
+            addView(button("⏮ 1 fotograma") { stepVideoFrame(-1) }, weighted())
+            addView(button("▶ / ❚❚") { player?.let { if (it.isPlaying) it.pause() else it.play() } }, weighted())
+            addView(button("1 fotograma ⏭") { stepVideoFrame(1) }, weighted())
+        })
+        mediaCard.addView(horizontal().apply {
+            addView(button("−5 s") { seekBy(-5000L) }, weighted())
+            addView(button("+5 s") { seekBy(5000L) }, weighted())
+            addView(button("Velocidad") { showPlaybackSpeed() }, weighted())
+        })
+        val volume = SeekBar(this).apply {
+            max = 100
+            progress = ((player?.volume ?: 1f) * 100).toInt()
+            contentDescription = "Volumen del reproductor"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) { if (fromUser) player?.volume = progress / 100f }
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+                override fun onStopTrackingTouch(bar: SeekBar?) {}
+            })
+        }
+        mediaCard.addView(text("VOLUMEN", 10f, MUTED, true))
+        mediaCard.addView(volume)
+        playbackPositionText = text("00:00 / 00:00", 11f, MUTED, true)
+        mediaCard.addView(playbackPositionText)
         val engineStatus = text("ASS: ${doc.playResX.takeIf { it > 0 } ?: 1920} × ${doc.playResY.takeIf { it > 0 } ?: 1080}  ·  libass vía Media3: conectado · build/dispositivo por validar", 11f, MUTED)
         mediaCard.addView(engineStatus)
         root.addView(mediaCard)
@@ -257,15 +330,15 @@ class MainActivity : AppCompatActivity() {
                     val activePlayer = player ?: return
                     if (fromUser && activePlayer.duration > 0) activePlayer.seekTo(activePlayer.duration * progress / 1000)
                 }
-                override fun onStartTrackingTouch(bar: SeekBar?) {}
-                override fun onStopTrackingTouch(bar: SeekBar?) {}
+                override fun onStartTrackingTouch(bar: SeekBar?) { userSeeking = true }
+                override fun onStopTrackingTouch(bar: SeekBar?) { userSeeking = false }
             })
         }
         seekBar = seek
         timelineCard.addView(seek)
         timelineCard.addView(horizontal().apply {
-            addView(button("− 1 s") { player?.let { it.seekTo((it.currentPosition - 1000).coerceAtLeast(0)) } }, weighted())
-            addView(button("+ 1 s") { player?.let { it.seekTo(it.currentPosition + 1000) } }, weighted())
+            addView(button("− 1 s") { seekBy(-1000L) }, weighted())
+            addView(button("+ 1 s") { seekBy(1000L) }, weighted())
             addView(button("Sync línea") {
                 val event = document?.eventAt(selectedEvent)
                 if (event != null) player?.seekTo(event.startMs)
@@ -273,8 +346,51 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(timelineCard)
 
+        val audioCard = card()
+        audioCard.addView(text("AUDIO · WAVEFORM / ESPECTROGRAMA", 11f, MUTED, true))
+        audioCard.addView(horizontal().apply {
+            addView(button("Waveform") { audioAnalysisView?.mode = AudioAnalysisView.Mode.WAVEFORM }, weighted())
+            addView(button("Espectrograma") { audioAnalysisView?.mode = AudioAnalysisView.Mode.SPECTROGRAM }, weighted())
+            addView(button("Reanalizar") {
+                val uri = project?.mediaUri?.let(Uri::parse)
+                if (uri == null) toast("Primero asocia un vídeo o audio") else queueAudioAnalysis(uri, force = true)
+            }, weighted())
+        })
+        audioAnalysisView = AudioAnalysisView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(142))
+            setResult(audioAnalysisResult)
+            onSeek = { position -> player?.seekTo(position) }
+        }
+        audioCard.addView(audioAnalysisView)
+        audioCard.addView(horizontal().apply {
+            addView(button("Zoom −") { audioAnalysisView?.zoomBy(1f / 1.5f) }, weighted())
+            addView(button("Zoom +") { audioAnalysisView?.zoomBy(1.5f) }, weighted())
+            addView(button("Ajustar") { audioAnalysisView?.resetZoom() }, weighted())
+        })
+        audioCard.addView(text("Análisis PCM por bloques · toca la forma de onda o el espectro para buscar", 10f, MUTED))
+        root.addView(audioCard)
+
         val eventsCard = card()
-        eventsCard.addView(text("EVENTOS  ·  ${doc.eventCount}", 11f, MUTED, true))
+        eventsCard.addView(text(
+            "EVENTOS  ·  ${doc.eventCount} TOTAL  ·  ${doc.dialogueCount} DIÁLOGOS  ·  ${doc.commentCount} COMENTARIOS",
+            11f, MUTED, true
+        ))
+        eventsCard.addView(text(
+            "Se conservan los comentarios y todos los tags ASS. Toca una fila para editarla; la búsqueda no altera el índice original.",
+            11f, MUTED
+        ))
+        val search = EditText(this).apply {
+            hint = "Buscar texto, tags, actor, estilo o tiempo…"
+            setTextColor(Color.WHITE)
+            setHintTextColor(MUTED)
+            textSize = 13f
+            singleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT
+            background = rounded(Color.rgb(18, 22, 30), 10)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            setText(eventSearchQuery)
+        }
+        eventsCard.addView(search)
         val quick = horizontal()
         quick.addView(button("＋") { checkpoint(); doc.addEvent(); selectedEvent = doc.eventCount - 1; changed(); renderEditor() }, weighted())
         quick.addView(button("Duplicar") {
@@ -302,15 +418,28 @@ class MainActivity : AppCompatActivity() {
         eventsCard.addView(quick)
         val recycler = RecyclerView(this).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
-            isNestedScrollingEnabled = false
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(250))
+            // Keep the list independently scrollable inside the page ScrollView.
+            isNestedScrollingEnabled = true
+            setHasFixedSize(false)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(440)
+            )
         }
-        eventAdapter = AssEventAdapter(doc.events) { index ->
+        eventAdapter = AssEventAdapter(filteredEventRows(doc, eventSearchQuery)) { index ->
             selectedEvent = index
             populateEventEditor()
             eventAdapter?.selectedIndex = index
         }.also { it.selectedIndex = selectedEvent }
         recycler.adapter = eventAdapter
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                eventSearchQuery = s?.toString().orEmpty()
+                eventAdapter?.submit(filteredEventRows(doc, eventSearchQuery))
+            }
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
         eventsCard.addView(recycler)
         root.addView(eventsCard)
 
@@ -368,13 +497,21 @@ class MainActivity : AppCompatActivity() {
             setSingleLine(true)
         }
         shiftCard.addView(shiftInput)
-        shiftCard.addView(button("Aplicar a todo el proyecto") {
-            val delta = shiftInput?.text?.toString()?.toLongOrNull()
-            if (delta == null) toast("Introduce un número de milisegundos") else {
-                checkpoint()
-                doc.shiftEvents(emptySet(), delta); changed(); renderEditor()
-            }
+        shiftCard.addView(horizontal().apply {
+            addView(button("Aplicar a TODO") {
+                val delta = shiftInput?.text?.toString()?.trim()?.toLongOrNull()
+                if (delta == null) toast("Introduce milisegundos, por ejemplo 250 o -500") else {
+                    checkpoint(); doc.shiftEvents(emptySet(), delta); changed(); renderEditor()
+                }
+            }, weighted())
+            addView(button("Solo evento seleccionado") {
+                val delta = shiftInput?.text?.toString()?.trim()?.toLongOrNull()
+                if (delta == null) toast("Introduce milisegundos")
+                else if (selectedEvent < 0) toast("Selecciona primero un evento")
+                else { checkpoint(); doc.shiftEvents(setOf(selectedEvent), delta); changed(); renderEditor() }
+            }, weighted())
         })
+        shiftCard.addView(text("El resultado ASS se redondea a centésimas; los inicios negativos se limitan a 0. Usa Deshacer para revertir.", 10f, MUTED))
         root.addView(shiftCard)
 
         val toolsCard = card()
@@ -389,6 +526,7 @@ class MainActivity : AppCompatActivity() {
         })
         toolsCard.addView(horizontal().apply {
             addView(button("Automatizaciones Lua") { showAutomationManager() }, weighted())
+            addView(button("Fuentes") { showFontManager() }, weighted())
             addView(button("Estado técnico") { showEngineStatus() }, weighted())
         })
         root.addView(toolsCard)
@@ -442,9 +580,28 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun filteredEventRows(doc: AssDocument, query: String): List<AssEventAdapter.Row> {
+        val needle = query.trim()
+        return doc.events.mapIndexedNotNull { index, event ->
+            val row = AssEventAdapter.Row(index, event)
+            if (needle.isBlank()) return@mapIndexedNotNull row
+            val searchable = buildString {
+                append(index + 1).append(' ')
+                append(event.prefix).append(' ')
+                append(event.get("Start")).append(' ')
+                append(event.get("End")).append(' ')
+                append(event.style).append(' ')
+                append(event.get("Name")).append(' ')
+                append(event.get("Effect")).append(' ')
+                append(event.text)
+            }
+            row.takeIf { searchable.contains(needle, ignoreCase = true) }
+        }
+    }
+
     private fun changed() {
         dirty = true
-        eventAdapter?.submit(document?.events.orEmpty())
+        document?.let { eventAdapter?.submit(filteredEventRows(it, eventSearchQuery)) }
         statusText?.text = "Cambios pendientes de guardar"
         saveCurrent(silent = true)
     }
@@ -547,24 +704,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startPlayback(uri: Uri) {
-        player?.release()
+        val key = uri.toString()
+        if (activeMediaUri == key && player != null) {
+            playerView?.player = player
+            audioAnalysisView?.setResult(audioAnalysisResult)
+            uiHandler.removeCallbacks(playbackTicker); uiHandler.post(playbackTicker)
+            return
+        }
+        releasePlayer()
+        activeMediaUri = key
         val instance = ExoPlayer.Builder(this).buildWithAssSupport(
             context = this,
             renderType = AssRenderType.OVERLAY_OPEN_GL,
             config = AssHandlerConfig(maxRenderPixels = 1920 * 1080)
         )
+        instance.setSeekParameters(SeekParameters.EXACT)
         player = instance
         playerView?.player = instance
         val mediaBuilder = MediaItem.Builder().setUri(uri)
         val subtitleFile = project?.localFile?.let { java.io.File(it) }
         if (subtitleFile != null && subtitleFile.isFile) {
             val subtitle = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(subtitleFile))
-                .setMimeType(MimeTypes.TEXT_SSA)
-                .setLanguage("und")
-                .setLabel("Subtítulos del proyecto ASS")
-                .setId("128")
-                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                .build()
+                .setMimeType(MimeTypes.TEXT_SSA).setLanguage("und")
+                .setLabel("Subtítulos del proyecto ASS").setId("128")
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
             mediaBuilder.setSubtitleConfigurations(listOf(subtitle))
         }
         instance.setMediaItem(mediaBuilder.build())
@@ -572,22 +735,78 @@ class MainActivity : AppCompatActivity() {
         instance.playWhenReady = false
         instance.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
-                    // A playback position is queried only when the user scrubs; no polling timer is used.
-                }
+                if (playbackState == Player.STATE_READY) statusText?.text = "Multimedia lista · ASS conectado a libass/Media3"
             }
         })
         playerView?.player = instance
-        if (document != null && project != null) {
-            statusText?.text = "Multimedia asociada · subtítulos ASS enviados a libass/Media3"
+        statusText?.text = "Multimedia asociada · preparando audio y ASS/libass"
+        queueAudioAnalysis(uri)
+        uiHandler.removeCallbacks(playbackTicker); uiHandler.post(playbackTicker)
+    }
+
+    private fun queueAudioAnalysis(uri: Uri, force: Boolean = false) {
+        val key = uri.toString()
+        if (!force && analyzedMediaUri == key && audioAnalysisResult != null) {
+            audioAnalysisView?.setResult(audioAnalysisResult); return
+        }
+        val generation = analysisGeneration.incrementAndGet()
+        analysisTask?.cancel(true)
+        analyzedMediaUri = key
+        audioAnalysisResult = null
+        audioAnalysisView?.setResult(null)
+        statusText?.text = "Analizando audio en segundo plano…"
+        analysisTask = audioAnalysisExecutor.submit {
+            val frameMs = detectVideoFrameDurationMs(this, uri)
+            val result = runCatching { AudioAnalyzer.analyze(this, uri) }
+            runOnUiThread {
+                if (generation != analysisGeneration.get() || isFinishing) return@runOnUiThread
+                frameDurationMs = frameMs
+                result.onSuccess { data ->
+                    audioAnalysisResult = data
+                    audioAnalysisView?.setResult(data)
+                    statusText?.text = "Audio analizado · ${data.waveformMin.size} bloques · ${data.sampleRate} Hz"
+                }.onFailure { error ->
+                    audioAnalysisResult = null; audioAnalysisView?.setResult(null)
+                    statusText?.text = "Sin análisis de audio disponible"
+                    toast(error.message ?: "No se pudo decodificar la pista de audio")
+                }
+            }
         }
     }
 
+    private fun stepVideoFrame(direction: Int) {
+        val active = player ?: return
+        val interval = frameDurationMs
+        if (interval == null) { toast("No pude detectar los fotogramas de este vídeo"); return }
+        active.seekTo((active.currentPosition + interval * direction).coerceAtLeast(0L))
+    }
+
+    private fun seekBy(deltaMs: Long) {
+        val active = player ?: return
+        active.seekTo((active.currentPosition + deltaMs).coerceAtLeast(0L))
+    }
+
+    private fun showPlaybackSpeed() {
+        val speeds = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+        AlertDialog.Builder(this).setTitle("Velocidad de reproducción")
+            .setItems(speeds.map { "${it}×" }.toTypedArray()) { _, index -> player?.setPlaybackParameters(PlaybackParameters(speeds[index])) }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun formatClock(positionMs: Long): String {
+        val value = positionMs.coerceAtLeast(0L)
+        val h = value / 3_600_000L; val m = (value / 60_000L) % 60L; val s = (value / 1000L) % 60L
+        return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+    }
+
     private fun releasePlayer() {
+        uiHandler.removeCallbacks(playbackTicker)
+        analysisGeneration.incrementAndGet()
+        analysisTask?.cancel(true); analysisTask = null
+        analyzedMediaUri = null; audioAnalysisResult = null; frameDurationMs = null
+        audioAnalysisView?.setResult(null)
         playerView?.player = null
-        player?.release()
-        player = null
-        playerView = null
+        player?.release(); player = null; playerView = null; activeMediaUri = null
     }
 
     private fun editorField(hintText: String): EditText = EditText(this).apply {
@@ -649,7 +868,18 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(18), dp(8), dp(18), dp(8))
         }
         fieldSpecs.forEach { (key, hintText) ->
-            val input = editorField(hintText)
+            val input: EditText = if (key == "Fontname") {
+                AutoCompleteTextView(this).apply {
+                    hint = hintText
+                    setTextColor(Color.WHITE); setHintTextColor(MUTED); textSize = 12f; setSingleLine(true)
+                    background = rounded(Color.rgb(18, 22, 30), 8)
+                    setPadding(dp(9), dp(4), dp(9), dp(4))
+                    val names = listOf("Carrois Gothic SC", "Comic Sans MS", "Courier New", "Lucida Console", "Monotype Corsiva", "Roboto", "Times New Roman", "Arial")
+                    val choices = (names + store.installedFonts().map { it.name.substringBeforeLast('.') }).distinct()
+                    setAdapter(ArrayAdapter(this@MainActivity, android.R.layout.simple_dropdown_item_1line, choices))
+                    threshold = 1
+                }
+            } else editorField(hintText)
             input.setText(original?.get(key).orEmpty().ifBlank {
                 when (key) {
                     "Name" -> "Nuevo estilo"
@@ -839,6 +1069,31 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showFontManager() {
+        val fonts = store.installedFonts()
+        val labels = listOf("＋ Importar fuente TTF / OTF") + fonts.map { it.name }
+        AlertDialog.Builder(this).setTitle("Fuentes guardadas · ${fonts.size}")
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which == 0) fontPicker.launch(arrayOf("font/ttf", "font/otf", "application/octet-stream", "*/*"))
+                else {
+                    val selected = fonts[which - 1]
+                    AlertDialog.Builder(this).setMessage("${selected.name}\n${selected.length() / 1024} KB\n\nGuardada en el almacenamiento privado. La integración con el proveedor nativo de libass aún está pendiente.")
+                        .setNegativeButton("Cerrar", null)
+                        .setPositiveButton("Eliminar") { _, _ -> store.removeFont(selected.name); toast("Fuente eliminada") }
+                        .show()
+                }
+            }.setNegativeButton("Cerrar", null).show()
+    }
+
+    private fun importFont(uri: Uri) {
+        runIo {
+            try {
+                val name = store.saveImportedFont(uri)
+                runOnUiThread { toast("$name guardada. Añade la familia a tu estilo ASS si corresponde."); showFontManager() }
+            } catch (error: Exception) { showError(error.message ?: "No se pudo importar la fuente") }
+        }
+    }
+
     private fun showAutomationManager() {
         val scripts = store.installedScripts()
         val labels = arrayOf("Importar script Lua...", "Ver scripts instalados (${scripts.size})")
@@ -886,7 +1141,7 @@ class MainActivity : AppCompatActivity() {
         val summary = runCatching { NativeBridge.nativeSummarizeAss(document?.serialize().orEmpty()) }.getOrElse { "Resumen nativo no disponible" }
         AlertDialog.Builder(this)
             .setTitle("Estado de implementación")
-            .setMessage("$native\n\nResumen ASS nativo: $summary\n\nRenderizado ASS: dependencia libass Media3 añadida al reproductor.\nAutomation 4: todavía no ejecuta macros reales.\nWaveform/espectrograma: todavía pendientes.\nKaraoke: generación y análisis básico de sílabas disponible.\nPosición: inserción de \\pos y \\move disponible.")
+            .setMessage("$native\n\nResumen ASS nativo: $summary\n\nRenderizado ASS: libass Media3 conectado; validación visual en dispositivo pendiente.\nAudio: decodificación PCM, waveform y espectrograma integrados en código; probar códecs y archivos largos.\nAutomation 4: los .lua se almacenan, pero todavía no se ejecutan macros.\nFuentes: importación TTF/OTF a almacenamiento privado; falta conectarlas al proveedor de fuentes nativo de libass.\nShift Timer: desfase total o del evento seleccionado en ms, con undo.\nKaraoke: generación y análisis básico de sílabas disponible.\nPosición: inserción de \\pos y \\move disponible.")
             .setPositiveButton("Cerrar", null)
             .show()
     }

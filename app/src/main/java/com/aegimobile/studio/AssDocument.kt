@@ -239,7 +239,7 @@ class AssDocument private constructor(
         var inInfo = false
         for (record in records) {
             val line = (record as? AssRecord.Raw)?.line ?: continue
-            val clean = line.trim()
+            val clean = line.removePrefix("\uFEFF").trim()
             if (clean.startsWith("[") && clean.endsWith("]")) inInfo = clean.equals("[Script Info]", true)
             if (inInfo && clean.startsWith("$key:", true)) return clean.substringAfter(':').trim()
         }
@@ -367,7 +367,11 @@ class AssDocument private constructor(
                         "\r\n"
                     } else "\n"
                 } else ""
-                val trimmed = raw.trim()
+                // A UTF-8 BOM belongs to the file header, not to the section name.
+                // Keep the original raw line for byte/text round-trip, but ignore the BOM
+                // while recognizing the first section and its records.
+                val classificationLine = if (offset == 0) raw.removePrefix("\uFEFF") else raw
+                val trimmed = classificationLine.trim()
                 if (trimmed.startsWith("[") && trimmed.endsWith("]")) currentSection = trimmed
                 if (currentSection.equals("[Events]", true) && trimmed.startsWith("Format:", true)) {
                     val parsed = trimmed.substringAfter(':').split(',').map { it.trim() }.filter { it.isNotEmpty() }
@@ -380,7 +384,9 @@ class AssDocument private constructor(
                         else -> null
                     }
                     if (eventPrefix != null) {
-                        val payload = raw.substringAfter(':').trimStart()
+                        // Remove only the conventional separator space after "Dialogue:" /
+                        // "Comment:". Further spaces may be the actual beginning of Text.
+                        val payload = raw.substringAfter(':').removePrefix(" ")
                         val values = splitFields(payload, eventFormat.size)
                         val mapped = linkedMapOf<String, String>()
                         eventFormat.forEachIndexed { index, key -> mapped[key] = values.getOrElse(index) { "" } }

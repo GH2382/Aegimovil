@@ -82,6 +82,36 @@ Second line
         assertEquals(12340L, AssTime.parseAss("0:00:12.34"))
         assertEquals("0:00:12.34", AssTime.formatAss(12349L))
     }
+
+    @Test
+    fun shiftTimerSupportsAllEventsAndSelectedEventsWithSignedOffsets() {
+        val source = """[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,First
+Dialogue: 0,0:00:03.00,0:00:05.00,Default,,0,0,0,,Second
+"""
+        val document = AssDocument.parse(source)
+        document.shiftEvents(setOf(1), 250L)
+        assertEquals(1000L, document.eventAt(0)?.startMs)
+        assertEquals(3250L, document.eventAt(1)?.startMs)
+        assertEquals(5250L, document.eventAt(1)?.endMs)
+        document.shiftEvents(emptySet(), -500L)
+        assertEquals(500L, document.eventAt(0)?.startMs)
+        assertEquals(2750L, document.eventAt(1)?.startMs)
+        assertEquals(4750L, document.eventAt(1)?.endMs)
+    }
+
+    @Test
+    fun shiftTimerClampsNegativeStartsToZeroAndKeepsEndNonNegative() {
+        val source = """[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.20,0:00:00.80,Default,,0,0,0,,Near zero
+"""
+        val document = AssDocument.parse(source)
+        document.shiftEvents(emptySet(), -500L)
+        assertEquals(0L, document.eventAt(0)?.startMs)
+        assertEquals(300L, document.eventAt(0)?.endMs)
+    }
     @Test
     fun styleCrudPreservesAssStyleFormatAndDefaults() {
         val document = AssDocument.blank()
@@ -122,6 +152,67 @@ Second line
         assertEquals(120, syllables.sumOf { it.durationCentiseconds })
         assertEquals("{\\pos(400,900)}Hello", AssPositionTools.setPosition("Hello", 400, 900))
         assertEquals("{\\move(1,2,3,4,0,1000)}Hello", AssPositionTools.setMove("{\\pos(8,8)}Hello", 1, 2, 3, 4, 0, 1000))
+    }
+
+
+    @Test
+    fun utf8BomDoesNotHideScriptInfoOrEventsAndIsPreserved() {
+        val source = "\uFEFF" + """[Script Info]
+Title: BOM test
+PlayResX: 1980
+PlayResY: 1080
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\alpha&H80&\1a&H40&}Opaque tag test
+Comment: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\alpha&HFF&}Commented tag test
+"""
+        val document = AssDocument.parse(source)
+        assertEquals(2, document.eventCount)
+        assertEquals(1, document.dialogueCount)
+        assertEquals(1, document.commentCount)
+        assertEquals(1980, document.playResX)
+        assertTrue(document.eventAt(0)?.text?.contains("\\alpha&H80&") == true)
+        assertTrue(document.eventAt(1)?.isComment == true)
+        assertEquals(source, document.serialize())
+    }
+
+    @Test
+    fun preservesLeadingSpacesInEventTextAndOpaqueAndCommentTags() {
+        val source = """[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,  {\alpha&H00&\1a&H80&} opaque
+Comment: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\alpha&HFF&\2a&H20&} hidden
+"""
+        val document = AssDocument.parse(source)
+        assertEquals("  {\\alpha&H00&\\1a&H80&} opaque", document.eventAt(0)?.text)
+        assertTrue(document.eventAt(1)?.isComment == true)
+        assertTrue(document.serialize().contains("Comment:"))
+        assertTrue(document.serialize().contains("\\2a&H20&"))
+    }
+
+
+    @Test
+    fun preservesTheReported406DialogueAndCommentEventsWithOpaqueTags() {
+        val source = buildString {
+            append("[Script Info]\nPlayResX: 1980\nPlayResY: 1080\n\n")
+            append("[Events]\n")
+            append("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+            repeat(371) { index ->
+                val alpha = if (index % 2 == 0) "&H00&" else "&H80&"
+                append("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\alpha$alpha\\1a&H40&}Dialogue $index\n")
+            }
+            repeat(35) { index ->
+                append("Comment: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\\alpha&HFF&\\2a&H20&}Comment $index\n")
+            }
+        }
+        val document = AssDocument.parse(source)
+        assertEquals(406, document.eventCount)
+        assertEquals(371, document.dialogueCount)
+        assertEquals(35, document.commentCount)
+        assertTrue(document.eventAt(0)?.text?.contains("\\alpha&H00&") == true)
+        assertTrue(document.eventAt(405)?.isComment == true)
+        assertEquals(source, document.serialize())
     }
 
 }

@@ -28,6 +28,7 @@ class ProjectStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("aegi_projects_v1", Context.MODE_PRIVATE)
     private val projectsRoot = File(context.filesDir, "projects").apply { mkdirs() }
     private val scriptsRoot = File(context.filesDir, "automation/autoload").apply { mkdirs() }
+    private val fontsRoot = File(context.filesDir, "fonts").apply { mkdirs() }
 
     init {
         seedBundledAutomationFiles()
@@ -185,6 +186,43 @@ class ProjectStore(private val context: Context) {
         target.writeBytes(bytes)
         return target.name
     }
+
+    /** Stores user-selected TTF/OTF files privately; libass font-provider wiring is a separate native task. */
+    fun saveImportedFont(uri: Uri): String {
+        val name = displayName(uri) ?: "font.ttf"
+        val extension = name.substringAfterLast('.', "").lowercase()
+        require(extension == "ttf" || extension == "otf") { "Selecciona una fuente .ttf o .otf" }
+        val safeName = name.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().ifBlank { "font.ttf" }
+        var target = File(fontsRoot, safeName)
+        if (target.exists()) target = File(fontsRoot, "${System.currentTimeMillis()}_$safeName")
+        val input = context.contentResolver.openInputStream(uri) ?: throw IllegalStateException("No se pudo leer la fuente")
+        input.use { source ->
+            target.outputStream().use { output ->
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = source.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    require(total <= 40L * 1024L * 1024L) { "La fuente supera el límite de 40 MB" }
+                    output.write(buffer, 0, read)
+                }
+            }
+        }
+        require(target.length() > 0L) { target.delete(); "El archivo de fuente está vacío" }
+        return target.name
+    }
+
+    fun installedFonts(): List<File> = fontsRoot.listFiles()
+        ?.filter { it.isFile && (it.extension.equals("ttf", true) || it.extension.equals("otf", true)) }
+        ?.sortedBy { it.name.lowercase() } ?: emptyList()
+
+    fun removeFont(name: String) {
+        val target = File(fontsRoot, name)
+        if (target.parentFile == fontsRoot) target.delete()
+    }
+
+    fun fontsDirectory(): File = fontsRoot
 
     fun installedScripts(): List<String> = scriptsRoot.listFiles()
         ?.filter { it.isFile && it.extension.equals("lua", true) }
