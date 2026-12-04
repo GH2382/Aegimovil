@@ -3,6 +3,7 @@ package com.aegimobile.studio
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -17,12 +18,14 @@ import android.widget.AutoCompleteTextView
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.HorizontalScrollView
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
+import android.app.Dialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -87,10 +90,16 @@ class MainActivity : AppCompatActivity() {
     private var eventText: EditText? = null
     private var shiftInput: EditText? = null
     private var statusText: TextView? = null
+    private var projectInfoText: TextView? = null
+    private var eventMetrics: TextView? = null
+    private var eventHeaderText: TextView? = null
     private var eventStyle: EditText? = null
     private var eventActor: EditText? = null
     private var eventEffect: EditText? = null
     private var eventLayer: EditText? = null
+    private var eventsSectionView: View? = null
+    private var shiftSectionView: View? = null
+    private var linePlaybackStopper: Runnable? = null
 
     private val subtitlePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importSubtitle(uri)
@@ -145,12 +154,17 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         uiHandler.removeCallbacks(playbackTicker)
+        linePlaybackStopper?.let { uiHandler.removeCallbacks(it) }
+        linePlaybackStopper = null
+        playerView?.visibility = View.VISIBLE
         player?.pause()
         super.onStop()
     }
 
     override fun onDestroy() {
         uiHandler.removeCallbacks(playbackTicker)
+        linePlaybackStopper?.let { uiHandler.removeCallbacks(it) }
+        linePlaybackStopper = null
         analysisGeneration.incrementAndGet()
         audioAnalysisExecutor.shutdownNow()
         player?.release()
@@ -203,63 +217,139 @@ class MainActivity : AppCompatActivity() {
         project = null
         document = null
         val root = page()
-        root.addView(header("AegiMobile Studio", "PROFESSIONAL SUBTITLE EDITOR", true))
-
-        val hero = card()
-        hero.addView(text("Tu espacio de subtitulación", 21f, Color.WHITE, true))
-        hero.addView(text("Editor Android nativo · proyectos ASS/SSA/SRT · reproducción multimedia", 13f, MUTED))
-        val primaryRow = horizontal()
-        primaryRow.addView(button("＋  Proyecto vacío") {
-            val created = store.createEmpty()
-            openProject(created)
-        }, weighted())
-        primaryRow.addView(button("Abrir ASS / SRT") { subtitlePicker.launch(arrayOf("*/*")) }, weighted())
-        hero.addView(primaryRow)
-        root.addView(hero)
-
-        val section = horizontal()
-        section.addView(text("Proyectos recientes", 17f, Color.WHITE, true), weighted())
-        section.addView(button("⚙") { showSettings() })
-        root.addView(section)
+        root.addView(horizontal().apply {
+            addView(text("AM", 17f, ACCENT, true).apply {
+                gravity = Gravity.CENTER
+                background = rounded(Color.rgb(31, 43, 69), 13)
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+            })
+            val identity = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            identity.addView(text("AegiMobile Studio", 22f, Color.WHITE, true))
+            identity.addView(text("PROFESSIONAL SUBTITLE STUDIO", 9f, MUTED, true))
+            addView(identity, weighted())
+            addView(button("⚙") { showSettings() })
+        })
+        root.addView(text("Tu espacio de edición", 14f, MUTED).apply { setPadding(0, dp(10), 0, dp(8)) })
 
         val recent = store.recentProjects()
-        if (recent.isEmpty()) {
-            val empty = card()
-            empty.addView(text("Todavía no hay proyectos", 15f, Color.WHITE, true))
-            empty.addView(text("Crea un proyecto o importa un archivo de subtítulos para comenzar.", 13f, MUTED))
-            root.addView(empty)
+        val last = recent.firstOrNull()
+        val resume = card().apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.rgb(29, 36, 64), Color.rgb(23, 28, 44))
+            ).apply { cornerRadius = dp(18).toFloat(); setStroke(dp(1), Color.rgb(77, 103, 174)) }
+        }
+        resume.addView(text("CONTINUAR PROYECTO", 10f, Color.rgb(145, 170, 255), true))
+        if (last == null) {
+            resume.addView(text("Tu próximo proyecto empieza aquí", 18f, Color.WHITE, true))
+            resume.addView(text("Cuando abras o crees un archivo, aparecerá aquí para que puedas retomarlo rápidamente.", 12f, MUTED))
+            resume.addView(button("Crear mi primer proyecto  →") {
+                val created = store.createEmpty()
+                openProject(created)
+            })
         } else {
-            recent.forEach { meta ->
-                val item = card().apply {
+            resume.addView(text(last.name, 20f, Color.WHITE, true).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+            })
+            resume.addView(text(
+                "${last.eventCount} eventos   ·   ${last.playResX} × ${last.playResY}   ·   ${if (last.mediaUri != null) "multimedia asociada" else "sin multimedia"}",
+                12f, MUTED
+            ))
+            resume.addView(text("Última apertura · ${last.lastOpened.toDateString()}", 10f, MUTED))
+            resume.addView(button("Seguir editando  →") { openProject(last) })
+        }
+        root.addView(resume)
+
+        root.addView(text("EMPEZAR", 10f, MUTED, true).apply { setPadding(0, dp(8), 0, dp(5)) })
+        val actions = horizontal()
+        val create = card().apply {
+            background = rounded(Color.rgb(38, 31, 69), 16)
+            addView(text("＋", 26f, Color.rgb(185, 132, 255), true))
+            addView(text("Nuevo .ASS", 16f, Color.WHITE, true))
+            addView(text("Proyecto vacío, listo para editar", 11f, MUTED))
+            addView(button("Crear proyecto") { openProject(store.createEmpty()) })
+            layoutParams = weighted()
+        }
+        val open = card().apply {
+            addView(text("↗", 26f, Color.rgb(111, 202, 224), true))
+            addView(text("Abrir archivo", 16f, Color.WHITE, true))
+            addView(text("Importa ASS, SSA o SRT", 11f, MUTED))
+            addView(button("Seleccionar archivo") { subtitlePicker.launch(arrayOf("*/*")) })
+            layoutParams = weighted()
+        }
+        actions.addView(create)
+        actions.addView(open)
+        root.addView(actions)
+
+        root.addView(text("HERRAMIENTAS", 10f, MUTED, true).apply { setPadding(0, dp(6), 0, dp(5)) })
+        val secondary = horizontal()
+        secondary.addView(card().apply {
+            addView(text("◷  Recuperación local", 13f, Color.WHITE, true))
+            addView(text("Tus proyectos guardados en este dispositivo", 10f, MUTED))
+            addView(button("Ver recientes") { pageScroll.smoothScrollTo(0, root.height) })
+            layoutParams = weighted()
+        })
+        secondary.addView(card().apply {
+            addView(text("⌘  Automatizaciones", 13f, Color.WHITE, true))
+            addView(text("Gestiona tus archivos Lua", 10f, MUTED))
+            addView(button("Abrir scripts") { showAutomationManager() })
+            layoutParams = weighted()
+        })
+        root.addView(secondary)
+
+        root.addView(horizontal().apply {
+            addView(text("ARCHIVOS RECIENTES", 11f, Color.WHITE, true), weighted())
+            addView(text("${recent.size} proyectos", 10f, MUTED))
+        })
+        if (recent.isEmpty()) {
+            root.addView(card().apply {
+                addView(text("Aún no hay archivos recientes", 14f, Color.WHITE, true))
+                addView(text("Los proyectos que abras se mostrarán aquí con su formato, resolución y número de eventos.", 11f, MUTED))
+            })
+        } else {
+            recent.take(12).forEach { meta ->
+                root.addView(card().apply {
                     isClickable = true
                     isFocusable = true
                     setOnClickListener { openProject(meta) }
                     setOnLongClickListener {
                         AlertDialog.Builder(this@MainActivity)
-                            .setTitle("Eliminar proyecto")
+                            .setTitle("Quitar proyecto")
                             .setMessage("¿Eliminar ${meta.name} del dispositivo?")
                             .setNegativeButton("Cancelar", null)
-                            .setPositiveButton("Eliminar") { _, _ ->
-                                store.forget(meta)
-                                renderHub()
-                            }.show()
+                            .setPositiveButton("Eliminar") { _, _ -> store.forget(meta); renderHub() }
+                            .show()
                         true
                     }
-                }
-                item.addView(text(meta.name, 15f, Color.WHITE, true))
-                item.addView(text(
-                    "${if (meta.name.substringAfterLast('.', "").lowercase() == "srt") "SRT importado" else "ASS/SSA"}  ·  ${meta.playResX}×${meta.playResY}  ·  ${meta.eventCount} eventos  ·  ${if (meta.mediaUri != null) "multimedia asociada" else "sin multimedia"}",
-                    12f, MUTED
-                ))
-                item.addView(text("Última apertura: ${meta.lastOpened.toDateString()}", 11f, MUTED))
-                root.addView(item)
+                    addView(horizontal().apply {
+                        addView(text(if (meta.name.substringAfterLast('.', "").lowercase() == "srt") "SRT" else "ASS", 12f, ACCENT, true).apply {
+                            gravity = Gravity.CENTER
+                            background = rounded(Color.rgb(29, 42, 68), 8)
+                            setPadding(dp(8), dp(7), dp(8), dp(7))
+                        })
+                        val labels = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+                        labels.addView(text(meta.name, 14f, Color.WHITE, true).apply {
+                            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                        })
+                        labels.addView(text(
+                            "${meta.playResX} × ${meta.playResY}  ·  ${meta.eventCount} eventos  ·  ${if (meta.mediaUri != null) "vídeo asociado" else "sin vídeo"}",
+                            10f, MUTED
+                        ))
+                        labels.addView(text(meta.lastOpened.toDateString(), 10f, MUTED))
+                        labels.addView(text(meta.localFile, 9f, MUTED).apply {
+                            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                        })
+                        addView(labels, weighted())
+                        addView(text("›", 22f, MUTED, true))
+                    })
+                })
             }
         }
-
-        val footer = card()
-        footer.addView(text("Estado del motor", 13f, Color.WHITE, true))
-        footer.addView(text("Parser ASS y reproductor con libass Media3. Automatización Automation 4 todavía en desarrollo.", 12f, MUTED))
-        root.addView(footer)
+        root.addView(card().apply {
+            addView(text("ESTADO DEL PROYECTO", 10f, MUTED, true))
+            addView(text("Parser ASS y reproductor Media3 integrados. Waveform y espectrograma disponibles en el editor. Automation 4/Lua y la conexión final del proveedor de fuentes libass siguen pendientes.", 11f, MUTED))
+        })
         setContentView(pageScroll)
     }
 
@@ -274,6 +364,11 @@ class MainActivity : AppCompatActivity() {
         bar.addView(button("Guardar") { saveCurrent() })
         bar.addView(button("Exportar") { showExportOptions() })
         root.addView(bar)
+        projectInfoText = text(
+            "${doc.playResX} × ${doc.playResY}  ·  ${doc.eventCount} eventos  ·  FPS ${frameDurationMs?.let { String.format(Locale.US, "%.3f", 1000.0 / it) } ?: if (meta.mediaUri != null) "pendiente" else "—"}",
+            10f, MUTED
+        )
+        root.addView(projectInfoText)
 
         val mediaCard = card()
         mediaCard.addView(text("PREVISUALIZACIÓN MULTIMEDIA", 11f, MUTED, true))
@@ -294,9 +389,13 @@ class MainActivity : AppCompatActivity() {
             addView(button("Buscar por nombre") { mediaFolderPicker.launch(null) }, weighted())
         })
         mediaCard.addView(horizontal().apply {
-            addView(button("⏮ 1 fotograma") { stepVideoFrame(-1) }, weighted())
+            addView(button("⏮ Fotograma") { stepVideoFrame(-1) }, weighted())
             addView(button("▶ / ❚❚") { player?.let { if (it.isPlaying) it.pause() else it.play() } }, weighted())
-            addView(button("1 fotograma ⏭") { stepVideoFrame(1) }, weighted())
+            addView(button("Fotograma ⏭") { stepVideoFrame(1) }, weighted())
+        })
+        mediaCard.addView(horizontal().apply {
+            addView(button("▶ Línea actual") { playSelectedLine(audioOnly = false) }, weighted())
+            addView(button("♫ Solo audio de línea") { playSelectedLine(audioOnly = true) }, weighted())
         })
         mediaCard.addView(horizontal().apply {
             addView(button("−5 s") { seekBy(-5000L) }, weighted())
@@ -346,6 +445,23 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(timelineCard)
 
+        val shortcutCard = card()
+        shortcutCard.addView(horizontal().apply {
+            addView(text("ATAJOS RÁPIDOS", 10f, MUTED, true), weighted())
+            addView(button("Personalizar") { showShortcutManager() })
+        })
+        val shortcutItems = selectedShortcuts()
+        val shortcutStrip = horizontal().apply { gravity = Gravity.CENTER_VERTICAL }
+        shortcutItems.forEach { id ->
+            val label = shortcutLabel(id) ?: return@forEach
+            shortcutStrip.addView(button(label) { runShortcut(id) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(5)
+            })
+        }
+        if (shortcutItems.isEmpty()) shortcutCard.addView(text("No hay atajos visibles. Usa Personalizar para añadir tus herramientas frecuentes.", 11f, MUTED))
+        else shortcutCard.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(shortcutStrip) })
+        root.addView(shortcutCard)
+
         val audioCard = card()
         audioCard.addView(text("AUDIO · WAVEFORM / ESPECTROGRAMA", 11f, MUTED, true))
         audioCard.addView(horizontal().apply {
@@ -386,7 +502,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 13f
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT
-            background = rounded(Color.rgb(18, 22, 30), 10)
+            background = rounded(FIELD, 10)
             setPadding(dp(12), dp(9), dp(12), dp(9))
             setText(eventSearchQuery)
         }
@@ -442,9 +558,17 @@ class MainActivity : AppCompatActivity() {
         })
         eventsCard.addView(recycler)
         root.addView(eventsCard)
+        eventsSectionView = eventsCard
 
         val editCard = card()
         editCard.addView(text("EDITOR DE EVENTO", 11f, MUTED, true))
+        val eventNav = horizontal()
+        eventNav.addView(button("‹") { selectEvent(selectedEvent - 1) })
+        eventHeaderText = text("LÍNEA ${if (selectedEvent >= 0) selectedEvent + 1 else 0} / ${doc.eventCount}", 11f, Color.WHITE, true)
+        eventNav.addView(eventHeaderText, weighted())
+        eventNav.addView(button("›") { selectEvent(selectedEvent + 1) })
+        eventNav.addView(button("＋") { checkpoint(); doc.addEvent(); selectedEvent = doc.eventCount - 1; changed(); renderEditor() })
+        editCard.addView(eventNav)
         val times = horizontal()
         timeStart = EditText(this).apply {
             hint = "Inicio 0:00:00.00"
@@ -461,6 +585,8 @@ class MainActivity : AppCompatActivity() {
         times.addView(timeStart, weighted())
         times.addView(timeEnd, weighted())
         editCard.addView(times)
+        eventMetrics = text("Duración —  ·  CPS —", 10f, MUTED)
+        editCard.addView(eventMetrics)
         val styleActorRow = horizontal()
         eventStyle = editorField("Estilo")
         eventActor = editorField("Actor / Personaje")
@@ -473,13 +599,17 @@ class MainActivity : AppCompatActivity() {
         eventLayer?.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
         layerEffectRow.addView(eventLayer, weighted())
         layerEffectRow.addView(eventEffect, weighted())
+        layerEffectRow.visibility = View.GONE
+        editCard.addView(button("Más propiedades · Capa y Efecto") {
+            layerEffectRow.visibility = if (layerEffectRow.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        })
         editCard.addView(layerEffectRow)
         eventText = EditText(this).apply {
             hint = "Texto ASS (tags incluidos)"
             setTextColor(Color.WHITE); setHintTextColor(MUTED); textSize = 14f
             minLines = 3; maxLines = 7; gravity = Gravity.TOP
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            background = rounded(Color.rgb(18, 22, 30), 10)
+            background = rounded(FIELD, 10)
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
         editCard.addView(eventText)
@@ -513,6 +643,7 @@ class MainActivity : AppCompatActivity() {
         })
         shiftCard.addView(text("El resultado ASS se redondea a centésimas; los inicios negativos se limitan a 0. Usa Deshacer para revertir.", 10f, MUTED))
         root.addView(shiftCard)
+        shiftSectionView = shiftCard
 
         val toolsCard = card()
         toolsCard.addView(text("HERRAMIENTAS", 11f, MUTED, true))
@@ -535,15 +666,43 @@ class MainActivity : AppCompatActivity() {
         statusText = status
         root.addView(status)
 
-        setContentView(pageScroll)
+        val editorShell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(BACKGROUND)
+        }
+        editorShell.addView(pageScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        val navigation = horizontal().apply {
+            background = rounded(PANEL_ELEVATED, 14)
+            setPadding(dp(4), dp(5), dp(4), dp(5))
+            addView(button("Editor") { pageScroll.smoothScrollTo(0, 0) }, weighted())
+            addView(button("Posición") { showPositionTool() }, weighted())
+            addView(button("Karaoke") { showKaraokeTool() }, weighted())
+            addView(button("Grilla") { pageScroll.post { pageScroll.smoothScrollTo(0, eventsSectionView?.top ?: 0) } }, weighted())
+            addView(button("Estilos") { showStyleManager() }, weighted())
+        }
+        editorShell.addView(navigation, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = dp(10); rightMargin = dp(10); topMargin = dp(4); bottomMargin = dp(5)
+        })
+        setContentView(editorShell)
         populateEventEditor()
         meta.mediaUri?.let { uriText ->
             runCatching { startPlayback(Uri.parse(uriText)) }
         }
     }
 
+    private fun selectEvent(index: Int) {
+        val doc = document ?: return
+        if (index !in 0 until doc.eventCount) return
+        selectedEvent = index
+        populateEventEditor()
+        eventAdapter?.selectedIndex = index
+    }
+
     private fun populateEventEditor() {
-        val event = document?.eventAt(selectedEvent)
+        val doc = document
+        val event = doc?.eventAt(selectedEvent)
+        eventHeaderText?.text = if (event == null) "SIN LÍNEA SELECCIONADA" else
+            "LÍNEA ${selectedEvent + 1} / ${doc?.eventCount}  ·  ${if (event.isComment) "COMENTARIO" else "DIÁLOGO"}"
         timeStart?.setText(event?.get("Start").orEmpty())
         timeEnd?.setText(event?.get("End").orEmpty())
         eventText?.setText(event?.text.orEmpty())
@@ -551,6 +710,16 @@ class MainActivity : AppCompatActivity() {
         eventActor?.setText(event?.get("Name").orEmpty())
         eventEffect?.setText(event?.get("Effect").orEmpty())
         eventLayer?.setText(event?.get("Layer", "0").orEmpty())
+        if (event == null) {
+            eventMetrics?.text = "Selecciona una línea para ver duración y CPS"
+        } else {
+            val duration = (event.endMs - event.startMs).coerceAtLeast(0L)
+            val visible = event.text.replace(Regex("\\{[^}]*}"), "")
+                .replace("\\N", " ").replace("\\n", " ").replace("\\h", " ")
+            val count = visible.codePointCount(0, visible.length)
+            val cps = if (duration > 0L) count * 1000.0 / duration else 0.0
+            eventMetrics?.text = "Duración ${duration} ms  ·  $count caracteres  ·  CPS ${String.format(Locale.US, "%.1f", cps)}"
+        }
     }
 
     private fun applyEventEdits() {
@@ -761,6 +930,9 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (generation != analysisGeneration.get() || isFinishing) return@runOnUiThread
                 frameDurationMs = frameMs
+                projectInfoText?.text = document?.let { doc ->
+                    "${doc.playResX} × ${doc.playResY}  ·  ${doc.eventCount} eventos  ·  FPS ${frameMs?.let { String.format(Locale.US, "%.3f", 1000.0 / it) } ?: "no detectado"}"
+                }.orEmpty()
                 result.onSuccess { data ->
                     audioAnalysisResult = data
                     audioAnalysisView?.setResult(data)
@@ -779,6 +951,37 @@ class MainActivity : AppCompatActivity() {
         val interval = frameDurationMs
         if (interval == null) { toast("No pude detectar los fotogramas de este vídeo"); return }
         active.seekTo((active.currentPosition + interval * direction).coerceAtLeast(0L))
+    }
+
+    private fun playSelectedLine(audioOnly: Boolean) {
+        val event = document?.eventAt(selectedEvent)
+        val active = player
+        if (event == null) { toast("Selecciona una línea primero"); return }
+        if (active == null) { toast("Asocia primero un vídeo o audio"); return }
+        if (event.endMs <= event.startMs) { toast("La línea tiene una duración no válida"); return }
+        linePlaybackStopper?.let { uiHandler.removeCallbacks(it) }
+        playerView?.visibility = if (audioOnly) View.INVISIBLE else View.VISIBLE
+        active.seekTo(event.startMs)
+        active.play()
+        val lineEnd = event.endMs
+        val stopper = object : Runnable {
+            override fun run() {
+                val current = player ?: run {
+                    playerView?.visibility = View.VISIBLE
+                    linePlaybackStopper = null
+                    return
+                }
+                if (!current.isPlaying || current.currentPosition >= lineEnd) {
+                    current.pause()
+                    playerView?.visibility = View.VISIBLE
+                    linePlaybackStopper = null
+                } else {
+                    uiHandler.postDelayed(this, 20L)
+                }
+            }
+        }
+        linePlaybackStopper = stopper
+        uiHandler.postDelayed(stopper, 20L)
     }
 
     private fun seekBy(deltaMs: Long) {
@@ -801,6 +1004,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun releasePlayer() {
         uiHandler.removeCallbacks(playbackTicker)
+        linePlaybackStopper?.let { uiHandler.removeCallbacks(it) }
+        linePlaybackStopper = null
+        playerView?.visibility = View.VISIBLE
         analysisGeneration.incrementAndGet()
         analysisTask?.cancel(true); analysisTask = null
         analyzedMediaUri = null; audioAnalysisResult = null; frameDurationMs = null
@@ -815,111 +1021,350 @@ class MainActivity : AppCompatActivity() {
         setHintTextColor(MUTED)
         textSize = 12f
         setSingleLine(true)
-        background = rounded(Color.rgb(18, 22, 30), 8)
+        background = rounded(FIELD, 8)
         setPadding(dp(9), dp(4), dp(9), dp(4))
+    }
+
+    private fun shortcutCatalog(): LinkedHashMap<String, String> = linkedMapOf(
+        "new" to "＋ Nueva línea",
+        "duplicate" to "Duplicar",
+        "comment" to "Comentar",
+        "delete" to "Eliminar",
+        "shift" to "Shift Timer",
+        "position" to "Posición",
+        "karaoke" to "Karaoke",
+        "lua" to "Automatizaciones",
+        "fonts" to "Fuentes",
+        "styles" to "Estilos",
+        "undo" to "Deshacer",
+        "redo" to "Rehacer"
+    )
+
+    private fun selectedShortcuts(): MutableList<String> {
+        val prefs = getSharedPreferences("aegi_shortcuts", MODE_PRIVATE)
+        val raw = prefs.getString("items", null)
+        return (raw?.split('|') ?: listOf("new", "duplicate", "comment", "shift", "position", "karaoke", "styles"))
+            .filter { it in shortcutCatalog().keys }.distinct().toMutableList()
+    }
+
+    private fun shortcutLabel(id: String): String? = shortcutCatalog()[id]
+
+    private fun runShortcut(id: String) {
+        val doc = document ?: return
+        when (id) {
+            "new" -> { checkpoint(); doc.addEvent(); selectedEvent = doc.eventCount - 1; changed(); renderEditor() }
+            "duplicate" -> if (selectedEvent >= 0) { checkpoint(); if (doc.duplicateEvent(selectedEvent)) { selectedEvent++; changed(); renderEditor() } }
+            "comment" -> if (selectedEvent >= 0) { checkpoint(); doc.setEvent(selectedEvent) { it.setComment(!it.isComment) }; changed(); renderEditor() }
+            "delete" -> if (selectedEvent >= 0) { checkpoint(); if (doc.removeEvent(selectedEvent)) { selectedEvent = (selectedEvent - 1).coerceAtLeast(0); changed(); renderEditor() } }
+            "shift" -> pageScroll.post { pageScroll.smoothScrollTo(0, shiftSectionView?.top ?: 0) }
+            "position" -> showPositionTool()
+            "karaoke" -> showKaraokeTool()
+            "lua" -> showAutomationManager()
+            "fonts" -> showFontManager()
+            "styles" -> showStyleManager()
+            "undo" -> undo()
+            "redo" -> redo()
+        }
+    }
+
+    private fun showShortcutManager() {
+        val dialog = Dialog(this)
+        val selected = selectedShortcuts()
+        val shell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setBackgroundColor(BACKGROUND)
+        }
+        shell.addView(text("Personalizar atajos", 19f, Color.WHITE, true))
+        shell.addView(text("Añade, elimina y cambia el orden de las herramientas que aparecen en la barra rápida del editor.", 11f, MUTED))
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun refresh() {
+            list.removeAllViews()
+            selected.forEachIndexed { index, id ->
+                list.addView(horizontal().apply {
+                    addView(text(shortcutLabel(id) ?: id, 13f, Color.WHITE, true), weighted())
+                    addView(button("↑") {
+                        if (index > 0) { val item = selected.removeAt(index); selected.add(index - 1, item); refresh() }
+                    })
+                    addView(button("↓") {
+                        if (index < selected.lastIndex) { val item = selected.removeAt(index); selected.add(index + 1, item); refresh() }
+                    })
+                    addView(button("×") { selected.removeAt(index); refresh() })
+                })
+            }
+            if (selected.isEmpty()) list.addView(text("Sin atajos seleccionados.", 12f, MUTED))
+        }
+        refresh()
+        val scroll = ScrollView(this).apply { addView(list) }
+        shell.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        shell.addView(button("＋ Añadir herramienta") {
+            val available = shortcutCatalog().filterKeys { it !in selected }
+            if (available.isEmpty()) toast("Ya añadiste todas las herramientas")
+            else AlertDialog.Builder(this)
+                .setTitle("Añadir atajo")
+                .setItems(available.values.toTypedArray()) { _, which ->
+                    selected.add(available.keys.elementAt(which)); refresh()
+                }.show()
+        })
+        shell.addView(horizontal().apply {
+            addView(button("Cancelar") { dialog.dismiss() }, weighted())
+            addView(button("Guardar atajos") {
+                getSharedPreferences("aegi_shortcuts", MODE_PRIVATE).edit().putString("items", selected.joinToString("|")).apply()
+                dialog.dismiss()
+                renderEditor()
+                toast("Atajos actualizados")
+            }, weighted())
+        })
+        dialog.setContentView(shell)
+        dialog.show()
+        dialog.window?.setBackgroundDrawable(ColorDrawable(BACKGROUND))
+        dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
 
     private fun showStyleManager() {
         val doc = document ?: return
-        val container = LinearLayout(this).apply {
+        val dialog = Dialog(this)
+        val shell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setBackgroundColor(BACKGROUND)
         }
+        shell.addView(horizontal().apply {
+            val titleBox = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            titleBox.addView(text("Estilos [V4+ Styles]", 19f, Color.WHITE, true))
+            titleBox.addView(text("ADMINISTRADOR DE TIPOGRAFÍA Y FORMATO ASS", 9f, MUTED, true))
+            addView(titleBox, weighted())
+            addView(button("＋ Nuevo") { dialog.dismiss(); showStyleEditor(null) })
+        })
+        shell.addView(text("Selecciona un estilo para editar sus propiedades. Los cambios se guardan en el documento ASS.", 11f, MUTED).apply {
+            setPadding(0, dp(8), 0, dp(10))
+        })
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         doc.styles.forEachIndexed { index, style ->
-            val row = horizontal()
-            row.addView(text("${style.name} · ${style.fontName} ${style.fontSize}", 13f, Color.WHITE, true), weighted())
-            row.addView(button("Editar") { showStyleEditor(index) })
-            row.addView(button("⧉") {
-                checkpoint()
-                if (doc.duplicateStyle(index)) { changed(); toast("Estilo duplicado") }
-                showStyleManager()
-            })
-            row.addView(button("×") {
-                checkpoint()
-                val removed = doc.removeStyle(index)
-                if (!removed) toast("No se puede eliminar Default o un estilo usado por eventos")
-                else { changed(); toast("Estilo eliminado") }
-                showStyleManager()
-            })
-            container.addView(row)
+            val styleCard = card().apply {
+                addView(horizontal().apply {
+                    addView(text("Aa", 20f, ACCENT, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(dp(48), dp(44)))
+                    val details = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+                    details.addView(text(style.name, 14f, Color.WHITE, true))
+                    details.addView(text("${style.fontName}  ·  ${style.fontSize} px  ·  alineación ${style.get("Alignment", "2")}", 10f, MUTED))
+                    addView(details, weighted())
+                    addView(button("Editar") { dialog.dismiss(); showStyleEditor(index) })
+                })
+                val preview = text("Subtítulo Aa  ·  ${style.name}", 18f, Color.WHITE, true).apply {
+                    typeface = Typeface.create(style.fontName, Typeface.NORMAL)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(8), dp(10), dp(8), dp(10))
+                    setTextColor(AssRgba.parse(style.get("PrimaryColour"))?.toAndroidColor() ?: Color.WHITE)
+                    background = rounded(Color.rgb(9, 11, 17), 10)
+                }
+                addView(preview)
+                addView(horizontal().apply {
+                    addView(button("Duplicar") {
+                        checkpoint()
+                        if (doc.duplicateStyle(index)) { changed(); dialog.dismiss(); showStyleManager(); toast("Estilo duplicado") }
+                    }, weighted())
+                    addView(button("Eliminar") {
+                        checkpoint()
+                        val removed = doc.removeStyle(index)
+                        if (!removed) toast("No se puede eliminar Default o un estilo usado por eventos")
+                        else { changed(); dialog.dismiss(); showStyleManager(); toast("Estilo eliminado") }
+                    }, weighted())
+                })
+            }
+            list.addView(styleCard)
         }
-        val scroll = ScrollView(this).apply { addView(container) }
-        AlertDialog.Builder(this)
-            .setTitle("Gestor de estilos ASS")
-            .setView(scroll)
-            .setNegativeButton("Cerrar", null)
-            .setPositiveButton("＋ Nuevo estilo") { _, _ -> showStyleEditor(null) }
-            .show()
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(list, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        shell.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        shell.addView(button("Cerrar administrador") { dialog.dismiss() })
+        dialog.setContentView(shell)
+        dialog.show()
+        dialog.window?.setBackgroundDrawable(ColorDrawable(BACKGROUND))
+        dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
 
     private fun showStyleEditor(index: Int?) {
         val doc = document ?: return
         val original = index?.let { doc.styleAt(it) }
         val fields = linkedMapOf<String, EditText>()
+        val alphaFields = linkedMapOf<String, EditText>()
         val fieldSpecs = listOf(
-            "Name" to "Nombre", "Fontname" to "Fuente", "Fontsize" to "Tamaño",
+            "Name" to "Nombre del estilo", "Fontname" to "Familia tipográfica", "Fontsize" to "Tamaño de fuente",
+            "Bold" to "Negrita · 0 / 1", "Italic" to "Cursiva · 0 / 1", "Underline" to "Subrayado · 0 / 1", "StrikeOut" to "Tachado · 0 / 1",
             "PrimaryColour" to "Color primario ASS", "SecondaryColour" to "Color secundario ASS",
-            "OutlineColour" to "Color de borde ASS", "BorderStyle" to "Tipo de borde",
-            "Outline" to "Grosor de borde", "Shadow" to "Sombra", "Alignment" to "Alineación (1-9)",
-            "MarginL" to "Margen izquierdo", "MarginR" to "Margen derecho", "MarginV" to "Margen vertical"
+            "OutlineColour" to "Color de borde ASS", "BackColour" to "Color de sombra / fondo ASS",
+            "BorderStyle" to "Tipo de borde", "Outline" to "Grosor de borde", "Shadow" to "Sombra",
+            "ScaleX" to "Escala X (%)", "ScaleY" to "Escala Y (%)", "Spacing" to "Espaciado", "Angle" to "Ángulo",
+            "Alignment" to "Alineación (1–9)", "MarginL" to "Margen izquierdo", "MarginR" to "Margen derecho",
+            "MarginV" to "Margen vertical", "Encoding" to "Encoding"
         )
-        val layout = LinearLayout(this).apply {
+        val dialog = Dialog(this)
+        val shell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(8), dp(18), dp(8))
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setBackgroundColor(BACKGROUND)
         }
+        shell.addView(horizontal().apply {
+            val titleBox = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            titleBox.addView(text(if (index == null) "Nuevo estilo ASS" else "Editar estilo ASS", 19f, Color.WHITE, true))
+            titleBox.addView(text("PROPIEDADES [V4+ STYLES]", 9f, MUTED, true))
+            addView(titleBox, weighted())
+            addView(button("Cancelar") { dialog.dismiss() })
+        })
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(text("VISTA PREVIA DE TIPOGRAFÍAS", 10f, MUTED, true).apply { setPadding(0, dp(10), 0, dp(5)) })
+        val fontNames = listOf("Carrois Gothic SC", "Comic Sans MS", "Courier New", "Lucida Console", "Monotype Corsiva", "Roboto", "Times New Roman", "Arial")
+        val fontField = AutoCompleteTextView(this).apply {
+            hint = "Familia tipográfica"
+            setTextColor(Color.WHITE); setHintTextColor(MUTED); textSize = 13f
+            setSingleLine(true)
+            background = rounded(FIELD, 9)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setAdapter(ArrayAdapter(this@MainActivity, android.R.layout.simple_dropdown_item_1line,
+                (fontNames + store.installedFonts().map { it.name.substringBeforeLast('.') }).distinct()))
+            threshold = 1
+            setText(original?.fontName ?: "Arial", false)
+        }
+        fields["Fontname"] = fontField
+        val fontStrip = horizontal().apply { gravity = Gravity.CENTER_VERTICAL }
+        fontNames.forEach { family ->
+            val sample = TextView(this@MainActivity).apply {
+                text = "Subtítulo Aa"
+                textSize = 13f
+                typeface = Typeface.create(family, Typeface.NORMAL)
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                background = rounded(PANEL_ELEVATED, 9)
+                setPadding(dp(11), dp(6), dp(11), dp(6))
+                setOnClickListener { fontField.setText(family); fontField.typeface = Typeface.create(family, Typeface.NORMAL) }
+            }
+            fontStrip.addView(sample, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)).apply { marginEnd = dp(6) })
+        }
+        val fontScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(fontStrip) }
+        content.addView(fontScroll)
+        content.addView(fontField)
+
+        fun addSection(title: String) {
+            content.addView(text(title, 10f, Color.rgb(137, 164, 232), true).apply { setPadding(0, dp(14), 0, dp(6)) })
+        }
+        fun defaultFor(key: String): String = when (key) {
+            "Name" -> "Nuevo estilo"; "Fontname" -> "Arial"; "Fontsize" -> "65"
+            "Bold", "Italic", "Underline", "StrikeOut" -> "0"
+            "PrimaryColour" -> "&H00FF0000&"; "SecondaryColour" -> "&H00FFFFFF&"
+            "OutlineColour" -> "&H00201060&"; "BackColour" -> "&H00201060&"
+            "BorderStyle" -> "1"; "Outline" -> "3"; "Shadow" -> "2"
+            "ScaleX", "ScaleY" -> "100"; "Spacing", "Angle" -> "0"; "Alignment" -> "2"
+            "MarginL", "MarginR", "MarginV" -> "10"; "Encoding" -> "1"
+            else -> ""
+        }
+        val colorKeys = setOf("PrimaryColour", "SecondaryColour", "OutlineColour", "BackColour")
         fieldSpecs.forEach { (key, hintText) ->
-            val input: EditText = if (key == "Fontname") {
-                AutoCompleteTextView(this).apply {
-                    hint = hintText
-                    setTextColor(Color.WHITE); setHintTextColor(MUTED); textSize = 12f; setSingleLine(true)
-                    background = rounded(Color.rgb(18, 22, 30), 8)
-                    setPadding(dp(9), dp(4), dp(9), dp(4))
-                    val names = listOf("Carrois Gothic SC", "Comic Sans MS", "Courier New", "Lucida Console", "Monotype Corsiva", "Roboto", "Times New Roman", "Arial")
-                    val choices = (names + store.installedFonts().map { it.name.substringBeforeLast('.') }).distinct()
-                    setAdapter(ArrayAdapter(this@MainActivity, android.R.layout.simple_dropdown_item_1line, choices))
-                    threshold = 1
+            if (key == "Name") addSection("IDENTIDAD")
+            if (key == "PrimaryColour") addSection("COLORES ASS · CÓDIGO &HAABBGGRR&")
+            if (key == "BorderStyle") addSection("BORDE Y SOMBRA")
+            if (key == "ScaleX") addSection("TRANSFORMACIÓN Y ESPACIADO")
+            if (key == "Alignment") addSection("ALINEACIÓN · NINE-POSITION")
+            if (key == "MarginL") addSection("MÁRGENES Y CODIFICACIÓN")
+            if (key == "Fontname") return@forEach
+            if (key in setOf("Bold", "Italic", "Underline", "StrikeOut")) {
+                val input = editorField(hintText).apply {
+                    setText(original?.get(key).orEmpty().ifBlank { "0" })
+                    visibility = View.GONE
                 }
-            } else editorField(hintText)
-            input.setText(original?.get(key).orEmpty().ifBlank {
-                when (key) {
-                    "Name" -> "Nuevo estilo"
-                    "Fontname" -> "Arial"
-                    "Fontsize" -> "65"
-                    "PrimaryColour" -> "&H00FF0000"
-                    "SecondaryColour" -> "&H00FFFFFF"
-                    "OutlineColour" -> "&H00602010"
-                    "BorderStyle" -> "1"
-                    "Outline" -> "3"
-                    "Shadow" -> "2"
-                    "Alignment" -> "2"
-                    "MarginL", "MarginR", "MarginV" -> "10"
-                    else -> ""
-                }
-            })
+                fields[key] = input
+                val label = when (key) { "Bold" -> "Negrita"; "Italic" -> "Cursiva"; "Underline" -> "Subrayado"; else -> "Tachado" }
+                val toggleRow = horizontal()
+                toggleRow.addView(text(label, 12f, Color.WHITE, true), weighted())
+                lateinit var off: Button
+                lateinit var on: Button
+                off = button("OFF") { input.setText("0"); off.background = rounded(Color.rgb(48, 83, 126), 9); on.background = rounded(PANEL_ELEVATED, 9) }
+                on = button("ON") { input.setText("1"); on.background = rounded(Color.rgb(48, 83, 126), 9); off.background = rounded(PANEL_ELEVATED, 9) }
+                if (input.text.toString() == "1") on.background = rounded(Color.rgb(48, 83, 126), 9)
+                else off.background = rounded(Color.rgb(48, 83, 126), 9)
+                toggleRow.addView(off)
+                toggleRow.addView(on)
+                toggleRow.addView(input)
+                content.addView(toggleRow)
+                return@forEach
+            }
+            val input = editorField(hintText).apply {
+                setText(original?.get(key).orEmpty().ifBlank { defaultFor(key) })
+                inputType = if (key == "Name" || key == "Fontname" || colorKeys.contains(key)) InputType.TYPE_CLASS_TEXT
+                    else InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            }
             fields[key] = input
             val line = horizontal()
             line.addView(input, weighted())
-            if (key.endsWith("Colour")) line.addView(button("HSV") { showAssColorPicker(input) })
-            layout.addView(line)
-        }
-        AlertDialog.Builder(this)
-            .setTitle(if (index == null) "Crear estilo" else "Editar estilo")
-            .setView(ScrollView(this).apply { addView(layout) })
-            .setNegativeButton("Cancelar", null)
-            .setPositiveButton("Guardar") { _, _ ->
-                val name = fields["Name"]?.text?.toString()?.trim().orEmpty().ifBlank { "Nuevo estilo" }
-                if (index == null) {
-                    checkpoint()
-                    if (!doc.addStyle(name)) { toast("Ya existe un estilo con ese nombre"); return@setPositiveButton }
-                    val createdIndex = doc.styles.indexOfFirst { it.name.equals(name, true) }
-                    if (createdIndex >= 0) applyStyleFields(doc, createdIndex, fields)
-                } else {
-                    checkpoint()
-                    applyStyleFields(doc, index, fields)
+            if (colorKeys.contains(key)) line.addView(button("Color") { showAssColorPicker(input) })
+            content.addView(line)
+            if (colorKeys.contains(key)) {
+                val alphaLabel = when (key) {
+                    "PrimaryColour" -> "Opacidad primario (0–255)"; "SecondaryColour" -> "Opacidad secundario (0–255)"
+                    "OutlineColour" -> "Opacidad borde (0–255)"; else -> "Opacidad sombra (0–255)"
                 }
-                changed()
-                renderEditor()
-            }.show()
+                val opacity = AssRgba.parse(input.text.toString())?.alpha ?: 255
+                val alphaInput = editorField(alphaLabel).apply {
+                    setText(opacity.toString())
+                    inputType = InputType.TYPE_CLASS_NUMBER
+                }
+                alphaFields[key] = alphaInput
+                content.addView(alphaInput)
+            }
+        }
+        val alignmentInput = fields["Alignment"]!!
+        val alignmentGrid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val alignmentButtons = linkedMapOf<Int, Button>()
+        fun refreshAlignmentButtons() {
+            val selected = alignmentInput.text.toString().toIntOrNull() ?: 2
+            alignmentButtons.forEach { (value, chip) ->
+                chip.background = rounded(if (value == selected) Color.rgb(57, 82, 139) else PANEL_ELEVATED, 9)
+            }
+        }
+        listOf(listOf(7, 8, 9), listOf(4, 5, 6), listOf(1, 2, 3)).forEach { rowValues ->
+            alignmentGrid.addView(horizontal().apply {
+                rowValues.forEach { value ->
+                    val chip = button(value.toString()) { alignmentInput.setText(value.toString()); refreshAlignmentButtons() }
+                    alignmentButtons[value] = chip
+                    addView(chip, weighted())
+                }
+            })
+        }
+        refreshAlignmentButtons()
+        content.addView(alignmentGrid)
+        content.addView(text("El valor se escribe en Alignment y corresponde a la etiqueta ASS \\an1–\\an9.", 10f, MUTED))
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        shell.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        shell.addView(button("Guardar estilo") {
+            val name = fields["Name"]?.text?.toString()?.trim().orEmpty().ifBlank { "Nuevo estilo" }
+            alphaFields.forEach { (key, alphaInput) ->
+                val colorField = fields[key] ?: return@forEach
+                val parsed = AssRgba.parse(colorField.text.toString())
+                val alpha = alphaInput.text.toString().toIntOrNull()?.coerceIn(0, 255)
+                if (parsed != null && alpha != null) colorField.setText(parsed.copy(alpha = alpha).toAss())
+            }
+            if (index == null) {
+                checkpoint()
+                if (!doc.addStyle(name)) { toast("Ya existe un estilo con ese nombre"); return@button }
+                val createdIndex = doc.styles.indexOfFirst { it.name.equals(name, true) }
+                if (createdIndex >= 0) applyStyleFields(doc, createdIndex, fields)
+            } else {
+                checkpoint()
+                applyStyleFields(doc, index, fields)
+            }
+            changed()
+            dialog.dismiss()
+            renderEditor()
+        })
+        dialog.setContentView(shell)
+        dialog.show()
+        dialog.window?.setBackgroundDrawable(ColorDrawable(BACKGROUND))
+        dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
 
     private fun applyStyleFields(doc: AssDocument, index: Int, inputs: Map<String, EditText>) {
@@ -937,54 +1382,108 @@ class MainActivity : AppCompatActivity() {
         val hsv = FloatArray(3)
         Color.RGBToHSV(initial.red, initial.green, initial.blue, hsv)
         var alpha = initial.alpha
+        val controls = linkedMapOf<String, SeekBar>()
         val preview = TextView(this).apply {
-            text = "Vista previa del color"
+            text = "Vista previa"
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             setPadding(dp(10), dp(12), dp(10), dp(12))
+        }
+        val codeField = editorField("Código ASS · &HAABBGGRR&").apply {
+            setText(initial.toAss())
+            inputType = InputType.TYPE_CLASS_TEXT
         }
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(10), dp(18), dp(10))
         }
+        fun currentAss(): String {
+            val color = Color.HSVToColor(alpha, hsv)
+            return AssRgba(Color.red(color), Color.green(color), Color.blue(color), alpha).toAss()
+        }
         fun updatePreview() {
-            preview.setBackgroundColor(Color.HSVToColor(alpha, hsv))
-            preview.text = "${AssRgba(Color.red(Color.HSVToColor(alpha, hsv)), Color.green(Color.HSVToColor(alpha, hsv)), Color.blue(Color.HSVToColor(alpha, hsv)), alpha).toAss()}"
+            val color = Color.HSVToColor(alpha, hsv)
+            preview.setBackgroundColor(color)
+            preview.text = currentAss()
+            codeField.setText(currentAss())
+        }
+        fun applyAss(value: String) {
+            val parsed = AssRgba.parse(value)
+            if (parsed == null) {
+                toast("Código inválido. Usa formato ASS &HAABBGGRR&")
+                return
+            }
+            Color.RGBToHSV(parsed.red, parsed.green, parsed.blue, hsv)
+            alpha = parsed.alpha
+            controls["Matiz"]?.progress = hsv[0].toInt()
+            controls["Saturación"]?.progress = (hsv[1] * 100).toInt()
+            controls["Valor"]?.progress = (hsv[2] * 100).toInt()
+            controls["Opacidad"]?.progress = alpha * 100 / 255
+            updatePreview()
         }
         fun slider(label: String, max: Int, start: Int, changedValue: (Int) -> Unit) {
             layout.addView(text(label, 12f, MUTED, true))
-            val seek = SeekBar(this).apply { this.max = max; progress = start }
-            seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) { changedValue(progress); updatePreview() }
-                override fun onStartTrackingTouch(bar: SeekBar?) {}
-                override fun onStopTrackingTouch(bar: SeekBar?) {}
-            })
+            val seek = SeekBar(this).apply {
+                this.max = max
+                progress = start
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) { changedValue(progress); updatePreview() }
+                    override fun onStartTrackingTouch(bar: SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: SeekBar?) {}
+                })
+            }
+            controls[label] = seek
             layout.addView(seek)
         }
+        layout.addView(text("CÓDIGO DE COLOR", 10f, Color.rgb(137, 164, 232), true))
+        layout.addView(codeField)
+        layout.addView(horizontal().apply {
+            addView(button("Pegar") {
+                val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                val pasted = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
+                if (pasted.isNotBlank()) applyAss(pasted.trim()) else toast("El portapapeles está vacío")
+            }, weighted())
+            addView(button("Usar código") { applyAss(codeField.text.toString().trim()) }, weighted())
+        })
         slider("Matiz", 360, hsv[0].toInt()) { hsv[0] = it.toFloat() }
         slider("Saturación", 100, (hsv[1] * 100).toInt()) { hsv[1] = it / 100f }
         slider("Valor", 100, (hsv[2] * 100).toInt()) { hsv[2] = it / 100f }
         slider("Opacidad", 100, alpha * 100 / 255) { alpha = it * 255 / 100 }
+        layout.addView(text("VISTA PREVIA", 10f, Color.rgb(137, 164, 232), true))
         layout.addView(preview)
+        val recentCodes = (getSharedPreferences("aegi_colors", MODE_PRIVATE).getString("recent", "") ?: "")
+            .split('|').filter { it.isNotBlank() }.take(10)
+        if (recentCodes.isNotEmpty()) {
+            layout.addView(text("ÚLTIMOS COLORES", 10f, Color.rgb(137, 164, 232), true))
+            val chips = horizontal()
+            recentCodes.forEach { code ->
+                val color = AssRgba.parse(code)
+                chips.addView(button("■") {
+                    applyAss(code)
+                }.apply {
+                    if (color != null) background = rounded(color.toAndroidColor(), 7)
+                    contentDescription = "Usar color $code"
+                })
+            }
+            layout.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
+        }
         updatePreview()
         AlertDialog.Builder(this)
-            .setTitle("Selector de color HSV / alpha")
+            .setTitle("Selector de color ASS · HSV / alpha")
             .setView(ScrollView(this).apply { addView(layout) })
             .setNegativeButton("Cancelar", null)
-            .setNeutralButton("Copiar código") { _, _ ->
-                val color = Color.HSVToColor(alpha, hsv)
-                val ass = AssRgba(Color.red(color), Color.green(color), Color.blue(color), alpha).toAss()
+            .setNeutralButton("Copiar") { _, _ ->
+                val ass = currentAss()
                 val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 clipboard.setPrimaryClip(android.content.ClipData.newPlainText("ASS color", ass))
                 toast("Código copiado: $ass")
             }
             .setPositiveButton("Aplicar") { _, _ ->
-                val color = Color.HSVToColor(alpha, hsv)
-                val ass = AssRgba(Color.red(color), Color.green(color), Color.blue(color), alpha).toAss()
+                val ass = currentAss()
                 target.setText(ass)
                 val prefs = getSharedPreferences("aegi_colors", MODE_PRIVATE)
-                val recent = (prefs.getString("recent", "") ?: "").split('|').filter { it.isNotBlank() }
-                prefs.edit().putString("recent", (listOf(ass) + recent.filterNot { it == ass }).take(10).joinToString("|")).apply()
+                val old = (prefs.getString("recent", "") ?: "").split('|').filter { it.isNotBlank() }
+                prefs.edit().putString("recent", (listOf(ass) + old.filterNot { it == ass }).take(10).joinToString("|")).apply()
             }.show()
     }
 
@@ -996,7 +1495,7 @@ class MainActivity : AppCompatActivity() {
             setHintTextColor(MUTED)
             minLines = 4
             gravity = Gravity.TOP
-            background = rounded(Color.rgb(18, 22, 30), 10)
+            background = rounded(FIELD, 10)
             setPadding(dp(10), dp(8), dp(10), dp(8))
         }
         val total = ((event.endMs - event.startMs).coerceAtLeast(0)).toString()
@@ -1040,12 +1539,29 @@ class MainActivity : AppCompatActivity() {
         layout.addView(text("Coordenadas en PlayRes del proyecto. Las flechas ajustan la posición en pasos de 10 píxeles.", 12f, MUTED))
         val xy = horizontal().apply { addView(x, weighted()); addView(y, weighted()) }
         layout.addView(xy)
-        val stepRow = horizontal()
-        stepRow.addView(button("←") { x.setText(((x.text.toString().toIntOrNull() ?: 0) - 10).toString()) })
-        stepRow.addView(button("↑") { y.setText(((y.text.toString().toIntOrNull() ?: 0) - 10).toString()) })
-        stepRow.addView(button("↓") { y.setText(((y.text.toString().toIntOrNull() ?: 0) + 10).toString()) })
-        stepRow.addView(button("→") { x.setText(((x.text.toString().toIntOrNull() ?: 0) + 10).toString()) })
-        layout.addView(stepRow)
+        layout.addView(text("JOYSTICK · ajuste en pasos de 10 unidades", 10f, MUTED, true))
+        fun movePad(dx: Int, dy: Int) {
+            x.setText(((x.text.toString().toIntOrNull() ?: 0) + dx * 10).coerceIn(0, document?.playResX ?: 3840).toString())
+            y.setText(((y.text.toString().toIntOrNull() ?: 0) + dy * 10).coerceIn(0, document?.playResY ?: 2160).toString())
+        }
+        val pad = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        listOf(
+            listOf("↖" to (-1 to -1), "↑" to (0 to -1), "↗" to (1 to -1)),
+            listOf("←" to (-1 to 0), "◎" to (0 to 0), "→" to (1 to 0)),
+            listOf("↙" to (-1 to 1), "↓" to (0 to 1), "↘" to (1 to 1))
+        ).forEach { rowItems ->
+            pad.addView(horizontal().apply {
+                rowItems.forEach { (label, vector) ->
+                    addView(button(label) {
+                        if (vector.first == 0 && vector.second == 0) {
+                            x.setText((document?.playResX?.div(2) ?: 960).toString())
+                            y.setText((document?.playResY?.div(2) ?: 540).toString())
+                        } else movePad(vector.first, vector.second)
+                    }, weighted())
+                }
+            })
+        }
+        layout.addView(pad)
         layout.addView(horizontal().apply { addView(x2, weighted()); addView(y2, weighted()) })
         layout.addView(horizontal().apply { addView(start, weighted()); addView(end, weighted()) })
         AlertDialog.Builder(this)
@@ -1248,7 +1764,7 @@ class MainActivity : AppCompatActivity() {
         textSize = 12f
         isAllCaps = false
         setTextColor(Color.WHITE)
-        background = rounded(Color.rgb(45, 62, 91), 10)
+        background = rounded(Color.rgb(42, 58, 91), 10)
         setOnClickListener { action() }
         minimumHeight = dp(42)
         setPadding(dp(8), 0, dp(8), 0)
@@ -1275,8 +1791,12 @@ class MainActivity : AppCompatActivity() {
     ).format(java.util.Date(this))
 
     companion object {
-        private val BACKGROUND = Color.rgb(16, 19, 25)
-        private val PANEL = Color.rgb(29, 34, 44)
-        private val MUTED = Color.rgb(155, 165, 183)
+        private val BACKGROUND = Color.rgb(9, 11, 17)
+        private val PANEL = Color.rgb(25, 29, 43)
+        private val PANEL_ELEVATED = Color.rgb(32, 37, 56)
+        private val FIELD = Color.rgb(8, 10, 16)
+        private val ACCENT = Color.rgb(109, 140, 255)
+        private val TURQUOISE = Color.rgb(35, 201, 217)
+        private val MUTED = Color.rgb(146, 155, 173)
     }
 }

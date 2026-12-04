@@ -26,3 +26,11 @@
 4. Complete font import/provider integration with libass.
 5. Add frame-accurate stepping, full theme/language resources and process-persistent undo history.
 6. Validate external ASS rendering, fonts, all media formats and large projects on a physical Android device.
+
+
+## Visual shell pass — 2026-12-04
+
+- Applied the supplied mobile dark-UI reference to the existing native Android screens: Hub, editor HUD, style manager, style editor, color picker and positioning controls.
+- Added persistent reorderable shortcuts and fixed editor section navigation.
+- Added selected-line playback/solo-audio audition controls and event metrics (duration, character count, CPS).
+- The updated MainActivity has not been compiled against a real Android SDK in this workspace.

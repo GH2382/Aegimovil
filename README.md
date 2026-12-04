@@ -56,3 +56,8 @@ See `PROGRESS.md`, `IMPLEMENTATION_STATUS.md`, `BUILD_STATUS.md`, `CODESPACES_GU
 ## Current feature matrix
 
 See [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md) for the feature-by-feature state, [`PROGRESS.md`](PROGRESS.md) for completed work and next steps, and [`BUILD_STATUS.md`](BUILD_STATUS.md) for exact APK status. These files are part of the project and should be updated after every subsequent integration session.
+
+
+## Visual shell update (2026-12-04)
+
+See [VISUAL_SHELL_2026-12-04.md](VISUAL_SHELL_2026-12-04.md) for the updated Hub, editor navigation, customizable shortcuts, and expanded ASS style manager. This is a UI refresh on the existing native project, not a standalone HTML prototype. Font binaries are not bundled, and Automation 4 execution plus native libass font-provider wiring remain pending.
