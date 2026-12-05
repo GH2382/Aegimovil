@@ -61,3 +61,8 @@ See [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md) for the feature-by-fe
 ## Visual shell update (2026-12-04)
 
 See [VISUAL_SHELL_2026-12-04.md](VISUAL_SHELL_2026-12-04.md) for the updated Hub, editor navigation, customizable shortcuts, and expanded ASS style manager. This is a UI refresh on the existing native project, not a standalone HTML prototype. Font binaries are not bundled, and Automation 4 execution plus native libass font-provider wiring remain pending.
+
+
+## TypeMotion integration audit
+
+The project now includes additional TypeMotion automation sources and the es_419 translation catalogue. See `TYPEMOTION_INTEGRATION_2026-12-04.md` for the asset inventory, class architecture findings, native library audit and safe integration plan. TypeMotion's prebuilt native binary is not loaded by Aegimovil yet; Automation 4 execution is still pending.

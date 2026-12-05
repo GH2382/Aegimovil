@@ -18,6 +18,10 @@ Status labels are strict: **Implemented** means code exists and has a focused te
 | Media3 player + libass | Wired; Android build/runtime pending | `ass-media:0.5.1`, Media3 1.8.0 alignment, external ASS track and OpenGL overlay setup | Verify Maven resolution, Android build, actual subtitle rendering and device fallback behavior |
 | Native JNI bridge | Partial diagnostic core | Host C++ compile and CTest passed 1/1 | It is not the original Aegisub engine; expand native bridge only as required |
 | Lua script storage | Implemented | Bundled scripts copied to app-private folder; custom import/list/remove | Currently does not execute scripts |
+
+| TypeMotion assets | Merged as bundled sources | Eight additional TypeMotion Auto4 Lua scripts, non-conflicting include modules, MoonScript sources and es_419 translation are included; duplicate Aegisub 3.2.2 include files are preserved | Scripts still need a real LuaJIT/Automation 4 runtime; source Kotlin and native JNI protocol were not supplied |
+| TypeMotion native engine | Audited; not linked | Supplied ARM64 `libtypemotion.so` exports FFMS2, FreeType, libass and Lua symbols; indexed JNI API uses `app.typemotion.engine.NativeEngine` | Reconstruct the exact JNI callback/config protocol and build/verify per ABI before loading it |
+
 | LuaJIT + Automation 4 | Pending | Original desktop source and LuaJIT source retained in upstream snapshot | Build an Android-supported LuaJIT, bridge the Automation 4 API and test real macros; no fake runtime claims |
 | Waveform / spectrogram | Implemented in source; Android build/device validation pending | Streaming MediaExtractor/MediaCodec PCM decoder; bounded waveform peak envelope, 512-point FFT log-frequency bands; Canvas seek view with pinch zoom and pan | Compile Android sources, test MP3/AAC/Opus/FLAC/M4A/MKV, long files, malformed streams and lifecycle cancellation; add selection markers |
 | Frame stepping | Basic source implementation; validation pending | Best-effort source FPS or packet interval detection; ExoPlayer SeekParameters.EXACT with ±1-frame controls | Validate variable-frame-rate media and actual displayed-frame accuracy on devices |
